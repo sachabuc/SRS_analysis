@@ -3,7 +3,7 @@ clear all;
 close all;
    
 %% Charger les paramètres
-params = parameters_SRS_v1_261120_CCHH_dried_XYL_NV(); 
+params = parameters_SRS_v1_cocco_261127_bleach_coral2(); 
 
 %% Ajouter les chemins des fonctions
 for i = 1:length(params.function_paths)

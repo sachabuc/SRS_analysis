@@ -30,7 +30,7 @@ function params = parameters_SRS_v1_261120_CCHH_dried_XYL_NV()
     %% Noise study 
 
     params.show_nois_figures = true;
-    params.ROI_background = [10 15 10 15];
+    params.ROI_background = [30 40 30 40];
 
     %% First analysis - images soustraction 
 
@@ -49,12 +49,14 @@ function params = parameters_SRS_v1_261120_CCHH_dried_XYL_NV()
     params.caxis.cchh = [];
     params.caxis.background = [];
     
-    params.caxis.acc_minus_background = [-3 3];
-    params.caxis.acc_minus_aragonite = [-3 3];
-    params.caxis.cchh_minus_aragonite = [-3 3];
-    params.caxis.cchh_minus_background = [-3 3];
+    params.caxis.acc_minus_background = [];
+    params.caxis.acc_minus_aragonite = [];
+    params.caxis.cchh_minus_aragonite = [-0.06 0.06];
+    params.caxis.cchh_minus_background = [];
 
-%% Cabonate mapping
+
+    
+    %% Cabonate mapping
 
     params.cfg = struct();
 
