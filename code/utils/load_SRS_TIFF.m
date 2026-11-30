@@ -1,507 +1,1162 @@
 
-function data = load_SRS_TIFF(filename, cfg)
-% LOAD_SRS_TIFF
-% Import d'un TIFF multipage issu du systeme SRS.
+
+function SRS = load_SRS_TIFF_only(folder, cfg)
+% LOAD_SRS_TIFF_ONLY
+% Charge une acquisition SRS depuis un dossier contenant un ou plusieurs
+% fichiers TIFF.
 %
-% Modes supportes :
-%   XY, XYL, XYZ, XYLZ, XYZL
+% Organisation de sortie :
+%   SRS.data : [Y X L Z T]
 %
-% Format de sortie :
-%   data.images : [Y, X, L, Z, T]
+% Les dimensions X, Y, L et Z sont lues exclusivement dans Labview_data.
+% T est déterminé selon l'organisation du timelapse :
+%   - XY, XYL, XYZ : N_timepoints_written dans Labview_data.
+%   - XYLZ, XYZL   : nombre de fichiers suffixés _tXXXX.
+%   - Sans timelapse : T = 1.
 %
-% Les metadonnees LabVIEW sont lues dans ImageDescription :
-%   Info=LABVIEW_RAMAN|{...}
+% Le canal C est une dimension technique du TIFF :
+%   - seul C=1 est chargé ;
+%   - les images C=2 et suivantes sont ignorées ;
+%   - C n'est pas une dimension de SRS.data.
 %
-% Les parametres de cfg sont prioritaires sur les metadonnees.
+% CONFIGURATION :
+%   cfg.acquisition     = '';       % Préfixe, ex. 261119_161813_XYL_0000
+%   cfg.pageOrder       = 'auto';   % 'auto', 'LZ' ou 'ZL'
+%   cfg.channelOrder    = 'auto';   % 'auto', 'interleaved', 'block',
+%                                   % 'timepoint-block'
+%   cfg.checkZeroImages = false;    % Détection des images C=1 entièrement nulles
+%   cfg.wavenumber      = [];       % Axe spectral imposé (optionnel)
+%   cfg.wl_ir_nm        = 1031.3;   % Longueur d'onde IR
 %
-% Exemple :
-%   cfg = struct();
-%   data = load_SRS_TIFF("acquisition.tiff", cfg);
+% ORDRE DES CANAUX :
+%   interleaved :
+%       C1, C2, C1, C2, ...
+%   block :
+%       toutes les images C1, puis toutes les images C2 dans le fichier
+%   timepoint-block :
+%       pour chaque T, toutes les images C1 puis toutes les images C2
 %
-% Correction spatiale :
-%   cfg.spatialScaleCorrection = 36;
+% Avec channelOrder='auto', l'axe C déclaré dans Labview_data.axes
+% est utilisé. Si C est présent, l'ordre interleaved est retenu.
+% Si SizeC>1 mais que l'ordre ne peut pas être déterminé, une erreur
+% est déclenchée plutôt que de risquer de mélanger les images.
+%
+% ORDRE L/Z :
+%   LZ : L varie le plus rapidement, puis Z.
+%   ZL : Z varie le plus rapidement, puis L.
+%
+% Avec pageOrder='auto', la convention utilisée est :
+%   XY, XYZ, XYZL : ZL
+%   XYL, XYLZ     : LZ
+%
+% EXEMPLE :
+%   cfg.checkZeroImages = true;
+%   SRS = load_SRS_TIFF_only('D:\Data\261119', cfg);
 
-if nargin < 2 || isempty(cfg)
-    cfg = struct();
-end
+    %% 1. Sélection du dossier
 
-%% 1. Verification du fichier
+    if nargin < 1 || isempty(folder)
+        folder = uigetdir(pwd, 'Sélectionner le dossier de l''acquisition SRS');
 
-filename = char(filename);
-
-% Sélection du fichier si le chemin fourni est invalide
-if ~isfile(filename)
-
-    warning('Fichier introuvable : %s', filename);
-
-    [file, path] = uigetfile( ...
-        {'*.tif;*.tiff', 'TIFF files (*.tif, *.tiff)'}, ...
-        'Sélectionner le fichier TIFF');
-
-    if isequal(file, 0)
-        error('Aucun fichier sélectionné.');
-    end
-
-    filename = string(fullfile(path, file));
-end
-
-info = imfinfo(filename);
-nPages = numel(info);
-
-if nPages == 0
-    error('Le TIFF ne contient aucune page.');
-end
-
-nY = info(1).Height;
-nX = info(1).Width;
-
-for k = 2:nPages
-    if info(k).Height ~= nY || info(k).Width ~= nX
-        error('Dimensions incompatibles entre les pages TIFF.');
-    end
-end
-
-%% 2. Lecture des metadonnees LabVIEW
-
-meta = extractLabviewMetadata(info(1));
-
-%% 3. Identification du mode d'acquisition
-
-if isfield(cfg,'mode') && ~isempty(cfg.mode)
-    mode = upper(char(cfg.mode));
-elseif isfield(meta,'scan_type')
-    mode = upper(char(meta.scan_type));
-else
-    error('Mode absent : renseigner cfg.mode ou scan_type dans les metadonnees.');
-end
-
-validModes = {'XY','XYL','XYZ','XYLZ','XYZL'};
-
-if ~ismember(mode,validModes)
-    error('Mode non reconnu : %s',mode);
-end
-
-usesL = ismember(mode,{'XYL','XYLZ','XYZL'});
-usesZ = ismember(mode,{'XYZ','XYLZ','XYZL'});
-
-%% 4. Nombre de points sur chaque axe
-
-nL = 1;
-nZ = 1;
-nT = 1;
-
-if usesL
-    nL = getCount(cfg,meta,'nL','L');
-end
-
-if usesZ
-    nZ = getCount(cfg,meta,'nZ','Z');
-end
-
-    % Nombre de points temporels T
-
-if isfield(cfg,'nT') && ~isempty(cfg.nT)
-
-    % Priorite a la configuration manuelle
-    nT = checkCount(cfg.nT,'nT');
-
-elseif isfield(meta,'timepoints') && ...
-        isnumeric(meta.timepoints)
-
-    % Nombre de timepoints depuis les metadonnees LabVIEW
-    nT = checkCount(meta.timepoints,'timepoints');
-
-elseif isfield(meta,'timelapse') && logicalValue(meta.timelapse)
-
-    error(['Timelapse detecte, mais le nombre de timepoints ', ...
-           'est absent des metadonnees.']);
-
-end
-
-expectedPages = nL*nZ*nT;
-
-if nPages ~= expectedPages
-    error(['Nombre de pages incorrect : %d pages trouvees, ', ...
-           '%d attendues (L=%d, Z=%d, T=%d).'], ...
-           nPages,expectedPages,nL,nZ,nT);
-end
-
-%% 5. Construction des axes
-
-% Axe spectral L (nm)
-L = getAxis(cfg,'L',nL);
-
-if isempty(L) && usesL
-    L = makeLinearAxis(meta,'Lambda_min_nm', ...
-                           'Lambda_max_nm',nL);
-end
-
-if isempty(L)
-    L = 1:nL;
-end
-
-% Axe Z (um)
-Z = getAxis(cfg,'Z',nZ);
-
-if isempty(Z) && usesZ
-    Z = makeLinearAxis(meta,'Zmin_um','Zmax_um',nZ);
-end
-
-if isempty(Z)
-    Z = 1:nZ;
-end
-
-% Axe temporel
-T = getAxis(cfg,'T',nT);
-
-if isempty(T)
-    T = 1:nT;
-end
-
-%% 6. Ordre des pages dans le TIFF
-
-% LZ : L varie le plus rapidement.
-% ZL : Z varie le plus rapidement.
-
-if isfield(cfg,'pageOrder') && ~isempty(cfg.pageOrder)
-    pageOrder = upper(char(cfg.pageOrder));
-elseif strcmp(mode,'XYZL')
-    pageOrder = 'ZL';
-else
-    pageOrder = 'LZ';
-end
-
-if ~ismember(pageOrder,{'LZ','ZL'})
-    error('cfg.pageOrder doit etre LZ ou ZL.');
-end
-
-%% 7. Allocation du tableau images
-
-firstFrame = imread(filename,1,'Info',info);
-inputClass = class(firstFrame);
-
-if isfield(cfg,'outputClass') && ~isempty(cfg.outputClass)
-    outputClass = char(cfg.outputClass);
-else
-    outputClass = inputClass;
-end
-
-images = zeros(nY,nX,nL,nZ,nT,outputClass);
-
-%% 8. Import des pages TIFF
-
-for t = 1:nT
-
-    for z = 1:nZ
-
-        for l = 1:nL
-
-            if strcmp(pageOrder,'LZ')
-                pageInTime = l + (z-1)*nL;
-            else
-                pageInTime = z + (l-1)*nZ;
-            end
-
-            page = pageInTime + (t-1)*nL*nZ;
-
-            frame = imread(filename,page,'Info',info);
-
-            images(:,:,l,z,t) = cast(frame,outputClass);
-
+        if isequal(folder, 0)
+            error('Aucun dossier sélectionné.');
         end
     end
-end
 
-%% 9. Correction de la calibration spatiale
-
-% Facteur de correction par defaut : x36.
-scaleCorrection = 36;
-
-if isfield(cfg,'spatialScaleCorrection') && ...
-        ~isempty(cfg.spatialScaleCorrection)
-
-    scaleCorrection = cfg.spatialScaleCorrection;
-
-end
-
-if ~isscalar(scaleCorrection) || ...
-        ~isfinite(scaleCorrection) || scaleCorrection <= 0
-
-    error('Le facteur spatial doit etre un scalaire positif.');
-
-end
-
-% Valeurs originales issues des metadonnees.
-FOV_X_raw = getNumericMetadata(meta,'FOV_X_um');
-FOV_Y_raw = getNumericMetadata(meta,'FOV_Y_um');
-
-pixel_X_raw = getNumericMetadata(meta,'pixel_size_X_um');
-pixel_Y_raw = getNumericMetadata(meta,'pixel_size_Y_um');
-
-% Correction des dimensions spatiales.
-FOV_X = FOV_X_raw * scaleCorrection;
-FOV_Y = FOV_Y_raw * scaleCorrection;
-
-pixel_X = pixel_X_raw * scaleCorrection;
-pixel_Y = pixel_Y_raw * scaleCorrection;
-
-% Coordonnees spatiales centrees sur l'image.
-if isfinite(pixel_X)
-    X_um = ((0:nX-1)-(nX-1)/2)*pixel_X;
-elseif isfinite(FOV_X)
-    X_um = linspace(-FOV_X/2,FOV_X/2,nX);
-else
-    X_um = 1:nX;
-end
-
-if isfinite(pixel_Y)
-    Y_um = ((0:nY-1)-(nY-1)/2)*pixel_Y;
-elseif isfinite(FOV_Y)
-    Y_um = linspace(-FOV_Y/2,FOV_Y/2,nY);
-else
-    Y_um = 1:nY;
-end
-
-%% 10. Structure de sortie
-
-data.images = images;
-
-data.axes.X = 1:nX;
-data.axes.Y = 1:nY;
-
-data.axes.X_um = X_um;
-data.axes.Y_um = Y_um;
-
-data.axes.L = L;
-data.axes.Z = Z;
-data.axes.T = T;
-
-data.mode = mode;
-data.pageOrder = pageOrder;
-
-data.hasTime = nT > 1;
-
-data.dimensions.nX = nX;
-data.dimensions.nY = nY;
-data.dimensions.nL = nL;
-data.dimensions.nZ = nZ;
-data.dimensions.nT = nT;
-
-% Metadonnees
-data.metadata.filename = filename;
-data.metadata.numberOfPages = nPages;
-data.metadata.imageSizeYX = [nY,nX];
-
-data.metadata.originalClass = inputClass;
-data.metadata.outputClass = outputClass;
-
-data.metadata.labview = meta;
-data.metadata.tiffInfo = info;
-
-data.metadata.spatialScaleCorrection = scaleCorrection;
-
-data.metadata.FOV_X_um_raw = FOV_X_raw;
-data.metadata.FOV_Y_um_raw = FOV_Y_raw;
-
-data.metadata.pixel_size_X_um_raw = pixel_X_raw;
-data.metadata.pixel_size_Y_um_raw = pixel_Y_raw;
-
-data.metadata.FOV_X_um = FOV_X;
-data.metadata.FOV_Y_um = FOV_Y;
-
-data.metadata.pixel_size_X_um = pixel_X;
-data.metadata.pixel_size_Y_um = pixel_Y;
-
-data.metadata.axisLName = 'Lambda';
-data.metadata.axisLUnit = 'nm';
-
-%% 11. Affichage du resume
-
-fprintf('\n========== TIFF SRS ==========\n');
-fprintf('Fichier : %s\n',filename);
-fprintf('Mode : %s\n',mode);
-fprintf('Pages : %d\n',nPages);
-
-fprintf('Dimensions [Y X L Z T] : [%d %d %d %d %d]\n', ...
-    nY,nX,nL,nZ,nT);
-
-fprintf('Classe des donnees : %s\n',outputClass);
-
-if isfinite(FOV_X) && isfinite(FOV_Y)
-
-    fprintf('FOV corrige : %.3f x %.3f um\n',FOV_X,FOV_Y);
-
-    fprintf('Taille pixel corrigee : %.4f x %.4f um\n', ...
-        pixel_X,pixel_Y);
-
-    fprintf('Facteur spatial : x%.2f\n',scaleCorrection);
-
-end
-
-if usesL
-    fprintf('Lambda : %.4f - %.4f nm (%d points)\n', ...
-        L(1),L(end),nL);
-end
-
-if usesZ
-    fprintf('Z : %.4f - %.4f um (%d points)\n', ...
-        Z(1),Z(end),nZ);
-end
-
-fprintf('==============================\n\n');
-
-end
-
-
-%% ============================================================
-%  FONCTIONS LOCALES
-%  ============================================================
-
-function meta = extractLabviewMetadata(info)
-
-meta = struct();
-
-if ~isfield(info,'ImageDescription') || ...
-        isempty(info.ImageDescription)
-    return
-end
-
-description = char(info.ImageDescription);
-
-marker = 'Info=LABVIEW_RAMAN|';
-
-idx = strfind(description,marker);
-
-if isempty(idx)
-    return
-end
-
-startIndex = idx(1) + length(marker);
-jsonText = strtrim(description(startIndex:end));
-
-% Suppression d'un eventuel retour a la ligne apres le JSON.
-jsonText = regexprep(jsonText,'[\r\n].*$','');
-
-try
-    meta = jsondecode(jsonText);
-catch ME
-    warning('Impossible de decoder les metadonnees LabVIEW : %s',ME.message);
-end
-
-end
-
-
-function n = getCount(cfg,meta,cfgName,metaName)
-
-n = [];
-
-if isfield(cfg,cfgName) && ~isempty(cfg.(cfgName))
-
-    n = checkCount(cfg.(cfgName),cfgName);
-
-elseif isfield(meta,metaName)
-
-    value = meta.(metaName);
-
-    if isnumeric(value) && isscalar(value) && ...
-            isfinite(value) && value >= 1
-
-        n = checkCount(value,metaName);
-
-    end
-end
-
-if isempty(n)
-    error('Nombre de points absent : renseigner cfg.%s.',cfgName);
-end
-
-end
-
-
-function n = checkCount(value,name)
-
-if ~isnumeric(value) || ~isscalar(value) || ...
-        ~isfinite(value) || value < 1 || ...
-        value ~= floor(value)
-
-    error('%s doit etre un entier positif.',name);
-
-end
-
-n = double(value);
-
-end
-
-
-function axisValues = getAxis(cfg,name,n)
-
-axisValues = [];
-
-if isfield(cfg,name) && ~isempty(cfg.(name))
-
-    axisValues = cfg.(name);
-
-    if ~isnumeric(axisValues) || numel(axisValues) ~= n
-        error('cfg.%s doit contenir %d valeurs.',name,n);
+    if isstring(folder)
+        folder = char(folder);
     end
 
-    axisValues = double(axisValues(:).');
+    if ~isfolder(folder)
+        error('Dossier introuvable : %s', folder);
+    end
 
-end
+    if nargin < 2 || isempty(cfg)
+        cfg = struct();
+    end
 
-end
+    %% 2. Configuration
 
+    cfg = setDefault(cfg, 'acquisition', '');
+    cfg = setDefault(cfg, 'pageOrder', 'auto');
+    cfg = setDefault(cfg, 'channelOrder', 'auto');
+    cfg = setDefault(cfg, 'checkZeroImages', false);
+    cfg = setDefault(cfg, 'wavenumber', []);
+    cfg = setDefault(cfg, 'wl_ir_nm', 1031.3);
 
-function axisValues = makeLinearAxis(meta,minName,maxName,n)
+    cfg.pageOrder = upper(char(cfg.pageOrder));
+    cfg.channelOrder = lower(char(cfg.channelOrder));
 
-axisValues = [];
+    if ~ismember(cfg.pageOrder, {'AUTO','LZ','ZL'})
+        error('cfg.pageOrder doit être auto, LZ ou ZL.');
+    end
 
-vMin = getNumericMetadata(meta,minName);
-vMax = getNumericMetadata(meta,maxName);
+    if ~ismember(cfg.channelOrder, ...
+            {'auto','interleaved','block','timepoint-block'})
+        error(['cfg.channelOrder doit être auto, interleaved, ', ...
+               'block ou timepoint-block.']);
+    end
 
-if isfinite(vMin) && isfinite(vMax)
+    %% 3. Recherche des fichiers TIFF et identification de l'acquisition
 
-    if n == 1
-        axisValues = vMin;
+    fprintf('\n========================================\n');
+    fprintf('       CHARGEMENT DE L''ACQUISITION SRS\n');
+    fprintf('========================================\n');
+
+    fprintf('Dossier : %s\n', folder);
+
+    entries = findAcquisitionFiles(folder);
+
+    if isempty(entries)
+        error('Aucun fichier TIFF correspondant au format attendu dans le dossier.');
+    end
+
+    % Choix du préfixe de l'acquisition
+    if isempty(cfg.acquisition)
+
+        acquisitionBases = unique({entries.base});
+
+        if numel(acquisitionBases) > 1
+            fprintf('\nPlusieurs acquisitions ont été trouvées :\n');
+
+            for k = 1:numel(acquisitionBases)
+                fprintf('  %s\n', acquisitionBases{k});
+            end
+
+            error(['Plusieurs acquisitions sont présentes dans le dossier. ', ...
+                   'Renseigner cfg.acquisition avec le préfixe souhaité.']);
+        end
+
+        acquisitionBase = acquisitionBases{1};
+
     else
-        axisValues = linspace(vMin,vMax,n);
+
+        acquisitionBase = char(cfg.acquisition);
+
+        % Accepte éventuellement un nom avec extension
+        [~, acquisitionBase, ~] = fileparts(acquisitionBase);
+
+        % Supprime un éventuel suffixe temporel
+        acquisitionBase = regexprep(acquisitionBase, '_t\d{4}$', '');
+
+        if ~any(strcmp({entries.base}, acquisitionBase))
+            error('Acquisition introuvable : %s', acquisitionBase);
+        end
+
+    end
+
+    acquisitionEntries = entries(strcmp({entries.base}, acquisitionBase));
+
+    %% 4. Lecture de Labview_data
+
+    % Lecture des métadonnées du premier fichier de l'acquisition.
+    % Le choix du fichier définitif dépend du type de timelapse, déterminé
+    % à partir de Labview_data.
+    firstFilename = fullfile(folder, acquisitionEntries(1).name);
+
+    firstInfo = imfinfo(firstFilename);
+
+    if isempty(firstInfo)
+        error('Impossible de lire le TIFF : %s', firstFilename);
+    end
+
+    labviewData = extractLabviewData(firstInfo(1));
+
+    %% 5. Lecture du type de scan et du timelapse
+
+    scanType = upper(strtrim(char(getRequiredValue( ...
+        labviewData, {'scan_type','ScanType','scanType'}))));
+
+    supportedScanTypes = {'XY','XYL','XYZ','XYLZ','XYZL'};
+
+    if ~ismember(scanType, supportedScanTypes)
+        error('scan_type non reconnu : %s', scanType);
+    end
+
+    % Détection du timelapse à partir des métadonnées LabVIEW
+    timelapse_metadata = getRequiredLogical( ...
+        labviewData, ...
+        {'timelapse','TimeLapse','time_lapse'});
+    
+    % Détection du timelapse à partir des noms des fichiers TIFF
+    % Exemple : 261118_104731_XYZL_0000_t0000.tiff
+    
+    hasTimepointFiles = any([acquisitionEntries.hasTimepoint]);
+    
+    % Le timelapse est actif si l'une des deux conditions est vérifiée
+    timelapse = timelapse_metadata || hasTimepointFiles;
+
+    fprintf('\nScan type : %s\n', scanType);
+    fprintf('Timelapse : %d\n', timelapse);
+
+    %% 6. Détermination des dimensions expérimentales
+
+    % X et Y sont obligatoires.
+    nX = getDimension(labviewData, {'X','SizeX'}, []);
+    nY = getDimension(labviewData, {'Y','SizeY'}, []);
+
+    % L et Z peuvent être absents ou égaux à N/A si leur dimension
+    % n'existe pas pour le type de scan considéré.
+    nL = getDimension(labviewData, {'L','SizeL'}, 1);
+    nZ = getDimension(labviewData, {'Z','SizeZ'}, 1);
+
+    % Cohérence entre scan_type et dimensions.
+    switch scanType
+
+        case 'XY'
+            if nL ~= 1 || nZ ~= 1
+                error('Incohérence : scan XY avec L ou Z non singleton.');
+            end
+
+        case 'XYL'
+            if nL <= 1 || nZ ~= 1
+                error('Incohérence des dimensions pour scan XYL.');
+            end
+
+        case 'XYZ'
+            if nZ <= 1 || nL ~= 1
+                error('Incohérence des dimensions pour scan XYZ.');
+            end
+
+        case {'XYLZ','XYZL'}
+            if nL <= 1 || nZ <= 1
+                error('Les scans XYLZ et XYZL nécessitent L>1 et Z>1.');
+            end
+
+    end
+
+    %% 7. Détermination de SizeC
+
+    % SizeC n'est pas une dimension expérimentale.
+    % Si SizeC n'est pas renseigné, on utilise le nombre d'entrées
+    % du champ channels de Labview_data.
+    nC = getOptionalPositiveInteger( ...
+        labviewData, {'SizeC','C'}, []);
+
+    if isempty(nC)
+        nC = getChannelCount(labviewData);
+    end
+
+    if isempty(nC)
+        nC = 1;
+    end
+
+    if nC < 1
+        error('Nombre de canaux C invalide.');
+    end
+
+    % Détermination de l'ordre des canaux.
+    if strcmp(cfg.channelOrder, 'auto')
+
+        axesOrder = getOptionalText(labviewData, {'axes','Axes'});
+
+        if nC == 1
+            channelOrder = 'interleaved';
+
+        elseif contains(upper(axesOrder), 'C')
+            % Avec un axe C déclaré, on suppose que C varie entre
+            % les pages d'une même position dans les autres dimensions.
+            channelOrder = 'interleaved';
+
+        else
+            error(['SizeC=%d mais l''ordre des canaux ne peut pas être ', ...
+                   'déduit de Labview_data.axes. Renseigner ', ...
+                   'cfg.channelOrder explicitement.'], nC);
+        end
+
+    else
+        channelOrder = cfg.channelOrder;
+    end
+
+    fprintf('\nDimensions Labview_data :\n');
+    fprintf('X=%d, Y=%d, L=%d, Z=%d\n', nX,nY,nL,nZ);
+    fprintf('SizeC détecté = %d\n', nC);
+    fprintf('Canal conservé = C1 uniquement\n');
+    fprintf('Ordre des canaux = %s\n', channelOrder);
+
+    %% 8. Détermination de l'ordre des pages L/Z
+
+    if strcmp(cfg.pageOrder, 'AUTO')
+
+        switch scanType
+
+            case {'XYL','XYLZ'}
+                pageOrder = 'LZ';
+
+            case {'XY','XYZ','XYZL'}
+                pageOrder = 'ZL';
+
+        end
+
+    else
+        pageOrder = cfg.pageOrder;
+    end
+
+    fprintf('Ordre des pages L/Z = %s\n', pageOrder);
+
+    %% 9. Détermination de l'organisation temporelle
+
+    % Les trois scans XY, XYL et XYZ stockent T dans un même TIFF.
+    % Les scans XYLZ et XYZL stockent un fichier TIFF par timepoint.
+
+    singleFileTimelapse = timelapse && ...
+        ismember(scanType, {'XY','XYL','XYZ'});
+
+    multiFileTimelapse = timelapse && ...
+        ismember(scanType, {'XYLZ','XYZL'});
+
+    if singleFileTimelapse
+
+        % T est lu dans Labview_data.
+        nT = getRequiredNumber(labviewData, ...
+            {'N_timepoints_written','N_Timepoints_Written'});
+
+        if nT ~= round(nT) || nT < 1
+            error('N_timepoints_written doit être un entier positif.');
+        end
+
+        selectedEntries = acquisitionEntries( ...
+            isnan([acquisitionEntries.timepoint]));
+
+        if numel(selectedEntries) ~= 1
+            error(['Un timelapse %s doit être stocké dans un seul TIFF ', ...
+                   'sans suffixe _tXXXX.'], scanType);
+        end
+
+        timepointNumbers = 1:nT;
+
+        files = {selectedEntries.name};
+
+        % Tous les T sont dans le même fichier.
+        timepointsPerFile = nT;
+
+    elseif multiFileTimelapse
+
+        % T est déterminé par le nombre de fichiers _tXXXX.
+        selectedEntries = acquisitionEntries( ...
+            ~isnan([acquisitionEntries.timepoint]));
+
+        if isempty(selectedEntries)
+            error(['Timelapse %s détecté, mais aucun fichier ', ...
+                   'suffixé _tXXXX n''a été trouvé.'], scanType);
+        end
+
+        tp = [selectedEntries.timepoint];
+
+        [tp, sortIdx] = sort(tp);
+        selectedEntries = selectedEntries(sortIdx);
+
+        % Les timepoints doivent commencer à 0000 et être consécutifs.
+        expectedTP = 0:numel(tp)-1;
+
+        if ~isequal(tp, expectedTP)
+            error(['Les suffixes temporels doivent être consécutifs ', ...
+                   'et commencer à t0000. Timepoints détectés : %s'], ...
+                   mat2str(tp));
+        end
+
+        nT = numel(selectedEntries);
+        timepointNumbers = tp;
+
+        files = {selectedEntries.name};
+
+        % Un seul T par fichier.
+        timepointsPerFile = 1;
+
+    else
+
+        % Pas de timelapse : un seul TIFF sans suffixe temporel.
+        if timelapse
+            error('Organisation temporelle non prise en charge.');
+        end
+
+        selectedEntries = acquisitionEntries( ...
+            isnan([acquisitionEntries.timepoint]));
+
+        if numel(selectedEntries) ~= 1
+            error(['Sans timelapse, un seul TIFF sans suffixe _tXXXX ', ...
+                   'est attendu pour cette acquisition.']);
+        end
+
+        nT = 1;
+        timepointNumbers = 1;
+        files = {selectedEntries.name};
+        timepointsPerFile = 1;
+
+    end
+
+    nFiles = numel(files);
+
+    fprintf('\nOrganisation temporelle :\n');
+    fprintf('Nombre de fichiers utilisés : %d\n', nFiles);
+    fprintf('Nombre de timepoints T : %d\n', nT);
+
+    for k = 1:nFiles
+        fprintf('  T fichier %d : %s\n', k, files{k});
+    end
+
+    %% 10. Vérification de la cohérence des métadonnées entre fichiers
+
+    infos = cell(nFiles,1);
+    metadataPerFile = cell(nFiles,1);
+    nPagesPerFile = zeros(nFiles,1);
+
+    for f = 1:nFiles
+
+        filename = fullfile(folder, files{f});
+
+        infos{f} = imfinfo(filename);
+        nPagesPerFile(f) = numel(infos{f});
+
+        if isempty(infos{f})
+            error('TIFF vide : %s', filename);
+        end
+
+        metadataPerFile{f} = extractLabviewData(infos{f}(1));
+
+        meta = metadataPerFile{f};
+
+        % Dimensions identiques pour tous les timepoints.
+        checkDimension(meta, {'X','SizeX'}, nX, 'X');
+        checkDimension(meta, {'Y','SizeY'}, nY, 'Y');
+        checkDimension(meta, {'L','SizeL'}, nL, 'L');
+        checkDimension(meta, {'Z','SizeZ'}, nZ, 'Z');
+
+        scanTypeFile = upper(strtrim(char(getRequiredValue( ...
+            meta, {'scan_type','ScanType','scanType'}))));
+
+        if ~strcmp(scanTypeFile, scanType)
+            error('scan_type incohérent dans le fichier %s.', files{f});
+        end
+
+        timelapseFile = getRequiredLogical( ...
+            meta, {'timelapse','TimeLapse','time_lapse'});
+% 
+%         if timelapseFile ~= timelapse
+%             error('Métadonnée timelapse incohérente dans %s.', files{f});
+%         end
+
+    end
+
+    %% 11. Vérification des dimensions spatiales TIFF
+
+    for f = 1:nFiles
+
+        info = infos{f};
+
+        for p = 1:numel(info)
+
+            if info(p).Width ~= nX || info(p).Height ~= nY
+                error(['Dimensions incorrectes dans %s, page %d.\n', ...
+                       'Attendu : %d x %d ; obtenu : %d x %d'], ...
+                    files{f}, p, nX, nY, ...
+                    info(p).Height, info(p).Width);
+            end
+
+        end
+
+    end
+
+    %% 12. Vérification stricte du nombre de pages
+
+    nLogicalPerT = nL*nZ;
+
+    if singleFileTimelapse
+        nExpectedPerFile = nLogicalPerT*nT*nC;
+    else
+        nExpectedPerFile = nLogicalPerT*nC;
+    end
+
+    for f = 1:nFiles
+
+        if nPagesPerFile(f) ~= nExpectedPerFile
+
+            error(['Nombre de pages incorrect dans %s.\n', ...
+                   'Pages présentes : %d\n', ...
+                   'Pages attendues : %d\n', ...
+                   'L=%d, Z=%d, T dans le fichier=%d, C=%d\n\n', ...
+                   'Le chargement est interrompu pour éviter ', ...
+                   'un décalage des dimensions.'], ...
+                files{f}, nPagesPerFile(f), nExpectedPerFile, ...
+                nL, nZ, timepointsPerFile, nC);
+
+        end
+
+    end
+
+    %% 13. Chargement de C=1 uniquement
+
+    fprintf('\nChargement des images C=1...\n');
+
+    % Tableau de sortie [Y X L Z T].
+    data = nan(nY,nX,nL,nZ,nT,'double');
+
+    selectedPageIndices = cell(nFiles,1);
+
+    zeroImageInfo = struct( ...
+        'T',{}, ...
+        'file',{}, ...
+        'page',{}, ...
+        'L',{}, ...
+        'Z',{});
+
+    for f = 1:nFiles
+
+        filename = fullfile(folder, files{f});
+        selectedPageIndices{f} = zeros(nLogicalPerT*timepointsPerFile,1);
+
+        for localT = 1:timepointsPerFile
+
+            % T global correspondant au fichier et au timepoint local.
+            if singleFileTimelapse
+                globalT = localT;
+            else
+                globalT = f;
+            end
+
+            for kLogical = 1:nLogicalPerT
+
+                %% Indexation de la page physique C=1
+
+                switch channelOrder
+
+                    case 'interleaved'
+                        % C1,C2,C1,C2,...
+                        pageIndex = ...
+                            ((localT-1)*nLogicalPerT + kLogical-1)*nC + 1;
+
+                    case 'block'
+                        % Toutes les images C1, puis toutes les images C2.
+                        pageIndex = (localT-1)*nLogicalPerT + kLogical;
+
+                    case 'timepoint-block'
+                        % Pour chaque T : bloc C1 puis bloc C2.
+                        pageIndex = ...
+                            (localT-1)*nLogicalPerT*nC + kLogical;
+
+                    otherwise
+                        error('Ordre des canaux non reconnu.');
+
+                end
+
+                selectedIndex = (localT-1)*nLogicalPerT + kLogical;
+                selectedPageIndices{f}(selectedIndex) = pageIndex;
+
+                %% Lecture de l'image
+
+                try
+                    I = double(imread(filename,pageIndex));
+                catch ME
+                    error('Erreur lecture %s, page %d : %s', ...
+                        files{f}, pageIndex, ME.message);
+                end
+
+                if ~ismatrix(I) || ~isequal(size(I),[nY nX])
+                    error('La page %d de %s n''est pas une image XY valide.', ...
+                        pageIndex, files{f});
+                end
+
+                %% Indexation des dimensions L et Z
+
+                if strcmp(pageOrder,'LZ')
+                    [iL,iZ] = ind2sub([nL nZ],kLogical);
+                else
+                    [iZ,iL] = ind2sub([nZ nL],kLogical);
+                end
+
+                %% Vérification facultative des images nulles
+
+                if cfg.checkZeroImages && all(I(:)==0)
+
+                    zeroImageInfo(end+1) = struct( ...
+                        'T',globalT, ...
+                        'file',files{f}, ...
+                        'page',pageIndex, ...
+                        'L',iL, ...
+                        'Z',iZ); %#ok<AGROW>
+
+                end
+
+                %% Stockage
+
+                data(:,:,iL,iZ,globalT) = I;
+
+            end
+        end
+    end
+
+    fprintf('Chargement C=1 terminé.\n');
+
+    %% 14. Rapport des images nulles
+
+    if cfg.checkZeroImages
+
+        fprintf('\nVérification des images entièrement nulles (C=1) :\n');
+        fprintf('Images nulles : %d / %d\n', ...
+            numel(zeroImageInfo), nLogicalPerT*nT);
+
+        if ~isempty(zeroImageInfo)
+
+            warning('%d images C=1 sont entièrement nulles.', ...
+                numel(zeroImageInfo));
+
+            for k = 1:numel(zeroImageInfo)
+
+                z = zeroImageInfo(k);
+
+                fprintf(['  T=%d, L=%d, Z=%d, page=%d, ', ...
+                         'fichier=%s\n'], ...
+                    z.T,z.L,z.Z,z.page,z.file);
+
+            end
+
+        else
+            fprintf('Aucune image nulle détectée.\n');
+        end
+
+    end
+
+    %% 15. Construction de l'axe spectral
+
+    fprintf('\nConstruction de l''axe spectral...\n');
+
+    if ~isempty(cfg.wavenumber)
+
+        wavenumber = cfg.wavenumber(:);
+
+        if numel(wavenumber) ~= nL
+            error('cfg.wavenumber doit contenir %d valeurs.',nL);
+        end
+
+        if any(~isfinite(wavenumber))
+            error('cfg.wavenumber contient des valeurs non finies.');
+        end
+
+        wavelength = NaN(nL,1);
+
+    elseif nL > 1
+
+        min_wl = getRequiredScalar(labviewData, ...
+            {'min_wl','Lambda_min_nm'});
+
+        max_wl = getRequiredScalar(labviewData, ...
+            {'max_wl','Lambda_max_nm'});
+
+        if min_wl <= 0 || max_wl <= 0 || max_wl < min_wl
+            error('Longueurs d''onde invalides dans Labview_data.');
+        end
+
+        wavelength = linspace(min_wl,max_wl,nL).';
+
+        wavenumber = 1e7./wavelength - ...
+                     1e7./cfg.wl_ir_nm;
+
+    else
+
+        wavelength = NaN(nL,1);
+        wavenumber = NaN(nL,1);
+
+    end
+
+    %% 16. Tri spectral
+
+    if nL > 1
+
+        [wavenumber,sortIdx] = sort(wavenumber,'ascend');
+
+        data = data(:,:,sortIdx,:,:);
+
+        if all(isfinite(wavelength))
+            wavelength = wavelength(sortIdx);
+        end
+
+    end
+
+    %% 17. Vérification finale
+
+    if size(data,1) ~= nY || ...
+       size(data,2) ~= nX || ...
+       size(data,3) ~= nL || ...
+       size(data,4) ~= nZ || ...
+       size(data,5) ~= nT
+
+        error('Dimensions finales incorrectes.');
+    end
+
+    if ~any(isfinite(data(:)))
+        error('Aucune donnée valide après chargement.');
+    end
+
+    fprintf('\nDimensions finales : [Y=%d X=%d L=%d Z=%d T=%d]\n', ...
+        nY,nX,nL,nZ,nT);
+
+    fprintf('Minimum : %.6g\n',min(data(:),[],'omitnan'));
+    fprintf('Maximum : %.6g\n',max(data(:),[],'omitnan'));
+
+    %% 18. Structure de sortie
+
+    SRS = struct();
+
+    SRS.folder = folder;
+    SRS.acquisition = acquisitionBase;
+    SRS.filename = fullfile(folder,files{1});
+    SRS.files = cellfun(@(f) fullfile(folder,f), ...
+        files, 'UniformOutput', false);
+
+    SRS.metadata = labviewData;
+
+    SRS.scan_type = scanType;
+    SRS.timelapse = timelapse;
+
+    SRS.pageOrder = pageOrder;
+    SRS.channelOrder = channelOrder;
+
+    SRS.dimensions = struct( ...
+        'X',nX, ...
+        'Y',nY, ...
+        'L',nL, ...
+        'Z',nZ, ...
+        'T',nT, ...
+        'C',1);
+
+    % Informations diagnostiques sur C.
+    SRS.detectedSizeC = nC;
+    SRS.selectedChannel = 1;
+    SRS.discardedChannels = 2:nC;
+
+    SRS.wavenumber = wavenumber;
+    SRS.wavelength = wavelength;
+
+    SRS.data = data;
+
+    SRS.nPages = nPagesPerFile;
+    SRS.nPagesLoaded = nLogicalPerT*nT;
+
+    SRS.selectedPageIndices = selectedPageIndices;
+
+    SRS.zeroImageInfo = zeroImageInfo;
+    SRS.zeroImageCount = numel(zeroImageInfo);
+
+    SRS.loadedTimepoint = 1:nT;
+    SRS.timepointNumbers = timepointNumbers;
+
+    fprintf('\n========================================\n');
+    fprintf('     CHARGEMENT TERMINÉ AVEC SUCCÈS\n');
+    fprintf('========================================\n\n');
+
+end
+
+
+%% ========================================================================
+% FONCTIONS AUXILIAIRES
+% ========================================================================
+
+function cfg = setDefault(cfg,field,value)
+
+    if ~isfield(cfg,field) || isempty(cfg.(field))
+        cfg.(field) = value;
     end
 
 end
 
+
+function entries = findAcquisitionFiles(folder)
+% FINDACQUISITIONFILES
+% Identifie les fichiers d'acquisition SRS dans un dossier.
+%
+% Formats acceptés :
+%   YYMMDD_HHMMSS_SCAN_XXXX.tiff
+%   YYMMDD_HHMMSS_SCAN_XXXX_tYYYY.tiff
+%
+% Exemple :
+%   261119_161813_XYL_0000.tiff
+%   261118_104731_XYZL_0000_t0000.tiff
+
+    files = [dir(fullfile(folder, '*.tif')); ...
+             dir(fullfile(folder, '*.tiff'))];
+
+    entries = struct( ...
+        'filename', {}, ...
+        'name', {}, ...
+        'fullpath', {}, ...
+        'acquisition', {}, ...
+        'base', {}, ...
+        'scanType', {}, ...
+        'scanNumber', {}, ...
+        'timepoint', {}, ...
+        'hasTimepoint', {});
+
+    for k = 1:numel(files)
+
+        [~, stem, ~] = fileparts(files(k).name);
+
+        % Découpage du nom sans extension
+        parts = strsplit(stem, '_');
+
+        % Format minimal :
+        % date / heure / scan_type / numéro_acquisition
+        if numel(parts) < 4
+            continue;
+        end
+
+        % Vérification du format date et heure
+        if isempty(regexp(parts{1}, '^\d{6}$', 'once')) || ...
+           isempty(regexp(parts{2}, '^\d{6}$', 'once'))
+            continue;
+        end
+
+        scanType = upper(parts{3});
+        scanNumber = parts{4};
+
+        if isempty(regexp(scanNumber, '^\d{4}$', 'once'))
+            continue;
+        end
+
+        % Préfixe commun à tous les fichiers d'une acquisition
+        acquisition = strjoin(parts(1:4), '_');
+
+        % Détection éventuelle du numéro de timepoint
+        hasTimepoint = false;
+        timepoint = NaN;
+
+        if numel(parts) >= 5
+            tpToken = parts{5};
+
+            if ~isempty(regexp(tpToken, '^t\d{4}$', 'once'))
+                hasTimepoint = true;
+                timepoint = str2double(tpToken(2:end));
+            else
+                continue;
+            end
+        end
+
+        % Enregistrement
+        entries(end+1) = struct( ...
+            'filename', files(k).name, ...
+            'name', files(k).name, ...
+            'fullpath', fullfile(folder, files(k).name), ...
+            'acquisition', acquisition, ...
+            'base', acquisition, ...
+            'scanType', scanType, ...
+            'scanNumber', scanNumber, ...
+            'timepoint', timepoint, ...
+            'hasTimepoint', hasTimepoint);
+    end
+
+    if isempty(entries)
+        error('Aucun fichier TIFF correspondant au format attendu dans : %s', ...
+              folder);
+    end
 end
 
 
-function value = getNumericMetadata(meta,name)
+function labviewData = extractLabviewData(info)
 
-value = NaN;
+    if ~isfield(info,'ImageDescription')
+        error('ImageDescription absente du TIFF.');
+    end
 
-if isfield(meta,name)
+    description = char(info.ImageDescription);
 
-    v = meta.(name);
+    marker = 'Info=LABVIEW_RAMAN|';
+    idx = strfind(description,marker);
 
-    if isnumeric(v) && isscalar(v) && isfinite(v)
-        value = double(v);
+    if isempty(idx)
+        error('Bloc Info=LABVIEW_RAMAN introuvable.');
+    end
+
+    startIndex = idx(1)+length(marker);
+    jsonText = strtrim(description(startIndex:end));
+
+    endJSON = find(jsonText=='}',1,'last');
+
+    if isempty(endJSON)
+        error('Bloc JSON LabVIEW invalide.');
+    end
+
+    jsonText = jsonText(1:endJSON);
+
+    try
+        decoded = jsondecode(jsonText);
+    catch ME
+        error('Erreur de décodage du JSON LabVIEW : %s',ME.message);
+    end
+
+    fields = fieldnames(decoded);
+    idxLV = find(strcmpi(fields,'Labview_data'),1);
+
+    if ~isempty(idxLV)
+        labviewData = decoded.(fields{idxLV});
+    else
+        labviewData = decoded;
+    end
+
+    if ~isstruct(labviewData)
+        error('Labview_data doit être une structure.');
     end
 
 end
 
+
+function [value,found] = getFieldCI(meta,names)
+
+    value = [];
+    found = false;
+
+    if ~isstruct(meta)
+        return;
+    end
+
+    fields = fieldnames(meta);
+
+    for k = 1:numel(names)
+
+        idx = find(strcmpi(fields,names{k}),1);
+
+        if ~isempty(idx)
+            value = meta.(fields{idx});
+            found = true;
+            return;
+        end
+
+    end
+
 end
 
 
-function tf = logicalValue(value)
+function value = getRequiredValue(meta,names)
 
-if islogical(value)
-    tf = value;
+    [value,found] = getFieldCI(meta,names);
 
-elseif isnumeric(value)
-    tf = value ~= 0;
-
-elseif ischar(value) || isstring(value)
-    tf = any(strcmpi(string(value),["true","1","yes"]));
-
-else
-    tf = false;
-end
+    if ~found
+        error('Champ Labview_data manquant : %s',strjoin(names,' / '));
+    end
 
 end
+
+
+function value = getRequiredScalar(meta,names)
+
+    raw = getRequiredValue(meta,names);
+
+    if isnumeric(raw) && isscalar(raw)
+        value = double(raw);
+
+    elseif ischar(raw) || (isstring(raw) && isscalar(raw))
+        value = str2double(strtrim(char(raw)));
+
+    else
+        value = NaN;
+    end
+
+    if ~isscalar(value) || ~isfinite(value)
+        error('Valeur numérique invalide dans Labview_data : %s', ...
+            strjoin(names,' / '));
+    end
+
+end
+
+
+function value = getRequiredNumber(meta,names)
+
+    value = getRequiredScalar(meta,names);
+
+    if value < 1
+        error('Valeur numérique invalide : %s doit être >= 1.', ...
+            strjoin(names,' / '));
+    end
+
+end
+
+
+function value = getDimension(meta,names,defaultValue)
+
+    [raw,found] = getFieldCI(meta,names);
+
+    if ~found
+        if isempty(defaultValue)
+            error('Dimension obligatoire absente de Labview_data : %s', ...
+                strjoin(names,' / '));
+        end
+
+        value = defaultValue;
+        return;
+    end
+
+    if isnumeric(raw) && isscalar(raw) && isfinite(raw)
+
+        value = double(raw);
+
+    elseif ischar(raw) || (isstring(raw) && isscalar(raw))
+
+        str = strtrim(char(raw));
+
+        if isempty(str) || strcmpi(str,'N/A') || ...
+                strcmpi(str,'NA') || strcmpi(str,'NaN')
+
+            if isempty(defaultValue)
+                error('Dimension %s non renseignée dans Labview_data.', ...
+                    strjoin(names,' / '));
+            end
+
+            value = defaultValue;
+            return;
+        end
+
+        value = str2double(str);
+
+    else
+        value = NaN;
+    end
+
+    if ~isscalar(value) || ~isfinite(value) || ...
+            value < 1 || value ~= round(value)
+
+        error('Dimension invalide dans Labview_data : %s', ...
+            strjoin(names,' / '));
+    end
+
+end
+
+
+function value = getOptionalPositiveInteger(meta,names,defaultValue)
+
+    [raw,found] = getFieldCI(meta,names);
+
+    if ~found
+        value = defaultValue;
+        return;
+    end
+
+    if isnumeric(raw) && isscalar(raw) && isfinite(raw)
+
+        value = double(raw);
+
+    elseif ischar(raw) || (isstring(raw) && isscalar(raw))
+
+        str = strtrim(char(raw));
+
+        if isempty(str) || strcmpi(str,'N/A') || strcmpi(str,'NA')
+            value = defaultValue;
+            return;
+        end
+
+        value = str2double(str);
+
+    else
+        value = NaN;
+    end
+
+    if ~isscalar(value) || ~isfinite(value) || ...
+            value < 1 || value ~= round(value)
+
+        error('Valeur invalide pour %s.',strjoin(names,' / '));
+    end
+
+end
+
+
+function value = getChannelCount(meta)
+
+    value = [];
+
+    [channels,found] = getFieldCI(meta,{'channels','Channels'});
+
+    if found
+
+        if iscell(channels) || isstring(channels) || ischar(channels)
+            value = numel(channels);
+
+        elseif isstruct(channels)
+            value = numel(channels);
+
+        elseif isnumeric(channels)
+            value = numel(channels);
+        end
+
+    end
+
+end
+
+
+function value = getOptionalText(meta,names)
+
+    [raw,found] = getFieldCI(meta,names);
+
+    if ~found || isempty(raw)
+        value = '';
+        return;
+    end
+
+    if ischar(raw)
+        value = strtrim(raw);
+
+    elseif isstring(raw) && isscalar(raw)
+        value = strtrim(char(raw));
+
+    else
+        value = '';
+    end
+
+end
+
+
+function value = getRequiredLogical(meta, names)
+% GETREQUIREDLOGICAL
+% Lit un champ logique dans les métadonnées.
+% Si le champ est absent, retourne false.
+
+    value = false;
+
+    for k = 1:numel(names)
+
+        fieldName = names{k};
+
+        if isfield(meta, fieldName)
+
+            raw = meta.(fieldName);
+
+            if isempty(raw)
+                value = false;
+
+            elseif islogical(raw) || isnumeric(raw)
+                value = logical(raw(1));
+
+            elseif ischar(raw) || isstring(raw)
+
+                str = lower(strtrim(char(raw)));
+
+                if any(strcmp(str, {'true','1','yes','oui'}))
+                    value = true;
+
+                elseif any(strcmp(str, {'false','0','no','non',''}))
+                    value = false;
+
+                else
+                    error('Valeur invalide pour Labview_data.%s : %s', ...
+                          fieldName, str);
+                end
+            else
+                error('Type non reconnu pour Labview_data.%s.', ...
+                      fieldName);
+            end
+
+            return;
+        end
+    end
+
+    % Champ absent : considéré comme false
+end
+
+
+function checkDimension(meta,names,expected,label)
+
+    actual = getDimension(meta,names,expected);
+
+    if actual ~= expected
+        error('Dimension %s incohérente entre les fichiers.',label);
+    end
+
+end
+
+
