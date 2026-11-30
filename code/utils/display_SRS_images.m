@@ -384,7 +384,8 @@ function fig = display_SRS_images(data,metadata, params)
 
         set(hCounter,'String',sprintf('%d / %d',idx,nImages));
 
-        drawnow limitrate;
+        % drawnow limitrate;
+        drawnow
 
     end
 
