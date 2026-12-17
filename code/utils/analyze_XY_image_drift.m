@@ -511,25 +511,25 @@ if showResults
     ylabel('Deplacement (pixels)');
     title('Deplacement global');
 
-    % Images recalees
-    figure('Name','Images recalees et recadrees','Color','w');
-
-    nCols = ceil(sqrt(N));
-    nRows = ceil(N/nCols);
-
-    tiledlayout(nRows,nCols,'TileSpacing','compact');
-
-    for k = 1:N
-
-        nexttile;
-        imagesc(registered(:,:,k));
-        axis image;
-        colormap(gca,gray);
-        title(sprintf('Image %d',k));
-        xlabel('X (pixels)');
-        ylabel('Y (pixels)');
-
-    end
+    % % Images recalees
+    % figure('Name','Images recalees et recadrees','Color','w');
+    % 
+    % nCols = ceil(sqrt(N));
+    % nRows = ceil(N/nCols);
+    % 
+    % tiledlayout(nRows,nCols,'TileSpacing','compact');
+    % 
+    % for k = 1:N
+    % 
+    %     nexttile;
+    %     imagesc(registered(:,:,k));
+    %     axis image;
+    %     colormap(gca,gray);
+    %     title(sprintf('Image %d',k));
+    %     xlabel('X (pixels)');
+    %     ylabel('Y (pixels)');
+    % 
+    % end
 
     % Evolution des deformations
     figure('Name','Deformation residuelle','Color','w');

@@ -55,6 +55,7 @@ function plotSegmentation(phase_map, composition_map, phase_model, active_idx, p
     
     imagesc(labels_display);
     axis image;
+    set(gca, 'YDir', 'normal');
     
     % Couleurs uniquement des phases actives
     if isempty(phase_colors)
@@ -98,7 +99,7 @@ function plotSegmentation(phase_map, composition_map, phase_model, active_idx, p
     for a = 1:n_active
         k = active_idx(a);
         subplot(n_rows, n_cols, 1+a);
-        imagesc(composition_map(:,:,k)); axis image; colorbar;
+        imagesc(composition_map(:,:,k)); axis image;set(gca, 'YDir', 'normal'); colorbar;
         clim([0 1]);
         title(sprintf('Fraction : %s', phase_model(k).name), 'FontSize', 11);
     end

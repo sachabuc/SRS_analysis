@@ -3,39 +3,52 @@ clear all;
 close all;
    
 %% Charger les paramètres
-params = parameters_SRS_v1_cocco_261127_bleach_coral2(); 
+params = parameters_SRS_v1_coral_invivo_261217_Espoir_growing_edge_small_area3(); 
 
 %% Ajouter les chemins des fonctions
+%% 
 for i = 1:length(params.function_paths)
     addpath(params.function_paths{i});
 end
  
 %% 1. Chargement des données
 
-SRS = load_SRS_TIFF_only(params.main_dir, params.cfg);
+SRS = load_SRS_TIFF_v2(params.main_dir, params.cfg);
+
+% SRS.data = SRS.data(:,:,:,:,params.T_choose);
 
  
 
 
 %% 2. Display Images 
 
-fig = display_SRS_images(SRS.data,SRS.metadata, params);
+ fig = display_SRS_images(SRS.data,SRS.metadata, params);
 
 %% 3. Noise study 
-
-% ROI rectangular : [x1 x2 y1 y2] 
 
 [data_corr, noise_matrix, background_matrix] = ...
     correct_SRS_background(SRS.data, params.ROI_background, params);
 
 
+% Recherche de l'intensité minimale sur l'ensemble des images
+minIntensity = min(data_corr(:));
+
+% Si des intensités sont négatives, ajoute un offset à toutes les images
+if minIntensity < 0
+    offset = abs(minIntensity);
+    data_corr = data_corr + offset;
+else
+    offset = 0;
+end
+
+fig = display_SRS_images(data_corr,SRS.metadata, params);
  
 %% 4. First analysis - Images subtraction 
 % 
-[results_compare, fig] = compare_carbonate_images( ...
+[results_compare, fig] = compare_carbonate_images_v3( ...
     data_corr, SRS.wavenumber, params.intervals, params);
 
-% [results_compare, fig] = compare_carbonate_images_v2(data_corr, SRS.wavenumber, params.intervals,  background_matrix,params);
+% [results_compare, fig] = compare_carbonate_images_v2(SRS.data, SRS.wavenumber, params.intervals,  background_matrix,params);
  
 %%
 
@@ -49,35 +62,37 @@ results_analyze_roi = analyze_SRS_TIFF_ROI(SRS,cfg);
 
 %% 5. drift analysis 
 % image de dimension X Y 1 1 T
-% results = analyze_XY_image_drift(data_corr(:,:,1,1,1));
 
+% results = analyze_XY_image_drift(data_corr(:,:,2,6,:));
 
-%%%%%%%%%%%%%%%%%%%%% 6. Fit and segmentation %%%%%%%%%%%%%%%%%%%%%%%%%% 
+%%
 
-%% 2. Mesure de la FWHM 
+%% 6. Fit and segmentation %%
 
-% data_corr = data_corr(:,:,:,7,1);
+% % 2. Mesure de la FWHM 
 % 
-% if params.calcul_fwhm_instr
-%     [FWHM_mesure, FWHM_error, fit_result, ROI_background, ROI_phase] = ...
-%         measure_reference_FWHM(data_corr, SRS.wavenumber);
+% data_corr = data_corr(:,:,:,4,1);
 % 
-%     [~,fwhm_instr] = deconvolve(FWHM_mesure, params.fwhm_ref, 0); 
-%     % deconvolve(fwhm_mesure, fwhm_phase, fwhm_inst)
-% else 
-%     FWHM_mesure = params.fwhm_mesure;
+% % if params.calcul_fwhm_instr
+% %     [FWHM_mesure, FWHM_error, fit_result, ROI_background, ROI_phase] = ...
+% %         measure_reference_FWHM(data_corr, SRS.wavenumber);
+% % 
+% %     [~,fwhm_instr] = deconvolve(FWHM_mesure, params.fwhm_ref, 0); 
+% %     % deconvolve(fwhm_mesure, fwhm_phase, fwhm_inst)
+% % else 
+% %     FWHM_mesure = params.fwhm_mesure;
+% % 
+% %     [~,fwhm_instr] = deconvolve(FWHM_mesure, params.fwhm_ref, 0);
+% %     % deconvolve(fwhm_mesure, fwhm_phase, fwhm_inst)
+% % end
 % 
-%     [~,fwhm_instr] = deconvolve(FWHM_mesure, params.fwhm_ref, 0);
-%     % deconvolve(fwhm_mesure, fwhm_phase, fwhm_inst)
-% end
-% 
-% % fwhm_instr = params.fwhm_instr;
+% fwhm_instr = params.fwhm_instr;
 % 
 % 
 % %%
 % [I_corr, background_spectrum, noise_map, spatial_dispersion_bg_global, spatial_dispersion_bg] = ...
-%     estimate_background_noise_roi(I_raw, params.wavenumber,...
-%     params.x1_s, params.x1_e, params.x2_s, params.x2_e);
+%     estimate_background_noise_roi(data_corr, SRS.wavenumber,...
+%     params.ROI_background(1), params.ROI_background(2), params.ROI_background(3), params.ROI_background(4));
 % 
 % %% 6. Modèle théorique des phases
 % [phase_model] = model_carbonate_phases(...
@@ -254,5 +269,5 @@ results_analyze_roi = analyze_SRS_TIFF_ROI(SRS,cfg);
 %     %saveDataOrImage(myImage, 'results/images', 'Name', 'my_image', 'Format', 'png');
 % 
 % saveDataOrImage(phase_model, params.results_dir, 'Name', 'phase_model');
-% 
+
 

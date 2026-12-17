@@ -1,5 +1,3 @@
-
-
 function SRS = load_SRS_TIFF_only(folder, cfg)
 % LOAD_SRS_TIFF_ONLY
 % Charge une acquisition SRS depuis un dossier contenant un ou plusieurs
@@ -11,7 +9,8 @@ function SRS = load_SRS_TIFF_only(folder, cfg)
 % Les dimensions X, Y, L et Z sont lues exclusivement dans Labview_data.
 % T est déterminé selon l'organisation du timelapse :
 %   - XY, XYL, XYZ : N_timepoints_written dans Labview_data.
-%   - XYLZ, XYZL   : nombre de fichiers suffixés _tXXXX.
+%   - XYLZ, XYZL   : nombre de fichiers suffixés _tXXXX, regroupés par
+%                    type de scan et numéro de mesure (SCAN_XXXX).
 %   - Sans timelapse : T = 1.
 %
 % Le canal C est une dimension technique du TIFF :
@@ -20,7 +19,7 @@ function SRS = load_SRS_TIFF_only(folder, cfg)
 %   - C n'est pas une dimension de SRS.data.
 %
 % CONFIGURATION :
-%   cfg.acquisition     = '';       % Préfixe, ex. 261119_161813_XYL_0000
+%   cfg.acquisition     = '';       % Groupe, ex. XYZL_0000 ou préfixe complet
 %   cfg.pageOrder       = 'auto';   % 'auto', 'LZ' ou 'ZL'
 %   cfg.channelOrder    = 'auto';   % 'auto', 'interleaved', 'block',
 %                                   % 'timepoint-block'
@@ -111,41 +110,64 @@ function SRS = load_SRS_TIFF_only(folder, cfg)
         error('Aucun fichier TIFF correspondant au format attendu dans le dossier.');
     end
 
-    % Choix du préfixe de l'acquisition
+    % Choix du groupe d'acquisition.
+    % Pour les timelapses XYZL/XYLZ, la date et l'heure peuvent changer
+    % à chaque timepoint : le regroupement repose donc sur SCAN_XXXX.
     if isempty(cfg.acquisition)
 
         acquisitionBases = unique({entries.base});
 
         if numel(acquisitionBases) > 1
-            fprintf('\nPlusieurs acquisitions ont été trouvées :\n');
+            fprintf('\nPlusieurs groupes d''acquisition ont été trouvés :\n');
 
             for k = 1:numel(acquisitionBases)
                 fprintf('  %s\n', acquisitionBases{k});
             end
 
-            error(['Plusieurs acquisitions sont présentes dans le dossier. ', ...
-                   'Renseigner cfg.acquisition avec le préfixe souhaité.']);
+            error(['Plusieurs groupes sont présents dans le dossier. ', ...
+                   'Renseigner cfg.acquisition avec le groupe souhaité ', ...
+                   '(par exemple ''XYZL_0000'').']);
         end
 
         acquisitionBase = acquisitionBases{1};
 
     else
 
-        acquisitionBase = char(cfg.acquisition);
+        acquisitionRequest = char(cfg.acquisition);
 
-        % Accepte éventuellement un nom avec extension
-        [~, acquisitionBase, ~] = fileparts(acquisitionBase);
+        % Accepte un nom de fichier ou un préfixe complet, avec ou sans
+        % extension et avec ou sans suffixe temporel.
+        [~, acquisitionRequest, ~] = fileparts(acquisitionRequest);
+        acquisitionRequest = regexprep(acquisitionRequest, '_t\d{4}$', '');
 
-        % Supprime un éventuel suffixe temporel
-        acquisitionBase = regexprep(acquisitionBase, '_t\d{4}$', '');
+        % Si l'utilisateur fournit YYMMDD_HHMMSS_SCAN_XXXX,
+        % on retire la date/heure qui varie entre les timepoints.
+        token = regexp(acquisitionRequest, ...
+            '^\d{6}_\d{6}_([A-Za-z0-9]+_\d{4})$', ...
+            'tokens', 'once');
+
+        if ~isempty(token)
+            acquisitionBase = upper(token{1});
+        else
+            acquisitionBase = upper(acquisitionRequest);
+        end
 
         if ~any(strcmp({entries.base}, acquisitionBase))
-            error('Acquisition introuvable : %s', acquisitionBase);
+            availableBases = unique({entries.base});
+            error('Groupe d''acquisition introuvable : %s. Groupes disponibles : %s', ...
+                acquisitionBase, strjoin(availableBases, ', '));
         end
 
     end
 
     acquisitionEntries = entries(strcmp({entries.base}, acquisitionBase));
+
+    % Trier les fichiers par numéro de timepoint. La date/heure du fichier
+    % n'est pas utilisée pour définir T, car elle peut varier indépendamment.
+    if any([acquisitionEntries.hasTimepoint])
+        [~, entryOrder] = sort([acquisitionEntries.timepoint]);
+        acquisitionEntries = acquisitionEntries(entryOrder);
+    end
 
     %% 4. Lecture de Labview_data
 
@@ -762,15 +784,21 @@ end
 
 function entries = findAcquisitionFiles(folder)
 % FINDACQUISITIONFILES
-% Identifie les fichiers d'acquisition SRS dans un dossier.
+% Identifie et regroupe les fichiers d'acquisition SRS.
 %
 % Formats acceptés :
 %   YYMMDD_HHMMSS_SCAN_XXXX.tiff
 %   YYMMDD_HHMMSS_SCAN_XXXX_tYYYY.tiff
 %
-% Exemple :
-%   261119_161813_XYL_0000.tiff
-%   261118_104731_XYZL_0000_t0000.tiff
+% Pour un timelapse, la date et l'heure peuvent changer à chaque fichier.
+% Les fichiers sont donc regroupés par SCAN_XXXX, et non par date/heure.
+%
+% Exemples appartenant au même timelapse :
+%   261207_153001_XYZL_0000_t0000.tiff
+%   261207_160856_XYZL_0000_t0001.tiff
+%   261207_170215_XYZL_0000_t0002.tiff
+%
+% Le groupe d'acquisition correspondant est : XYZL_0000.
 
     files = [dir(fullfile(folder, '*.tif')); ...
              dir(fullfile(folder, '*.tiff'))];
@@ -783,6 +811,8 @@ function entries = findAcquisitionFiles(folder)
         'base', {}, ...
         'scanType', {}, ...
         'scanNumber', {}, ...
+        'date', {}, ...
+        'time', {}, ...
         'timepoint', {}, ...
         'hasTimepoint', {});
 
@@ -790,65 +820,50 @@ function entries = findAcquisitionFiles(folder)
 
         [~, stem, ~] = fileparts(files(k).name);
 
-        % Découpage du nom sans extension
-        parts = strsplit(stem, '_');
+        % Format strict : date_heure_scanType_numero[_ttimepoint]
+        tokens = regexp(stem, ...
+            '^(\d{6})_(\d{6})_([A-Za-z0-9]+)_(\d{4})(?:_t(\d{4}))?$', ...
+            'tokens', 'once');
 
-        % Format minimal :
-        % date / heure / scan_type / numéro_acquisition
-        if numel(parts) < 4
+        if isempty(tokens)
             continue;
         end
 
-        % Vérification du format date et heure
-        if isempty(regexp(parts{1}, '^\d{6}$', 'once')) || ...
-           isempty(regexp(parts{2}, '^\d{6}$', 'once'))
-            continue;
+        dateToken = tokens{1};
+        timeToken = tokens{2};
+        scanType = upper(tokens{3});
+        scanNumber = tokens{4};
+
+        hasTimepoint = numel(tokens) >= 5 && ~isempty(tokens{5});
+        if hasTimepoint
+            timepoint = str2double(tokens{5});
+        else
+            timepoint = NaN;
         end
 
-        scanType = upper(parts{3});
-        scanNumber = parts{4};
+        % Clé commune : date/heure volontairement exclues.
+        acquisitionKey = [scanType '_' scanNumber];
 
-        if isempty(regexp(scanNumber, '^\d{4}$', 'once'))
-            continue;
-        end
-
-        % Préfixe commun à tous les fichiers d'une acquisition
-        acquisition = strjoin(parts(1:4), '_');
-
-        % Détection éventuelle du numéro de timepoint
-        hasTimepoint = false;
-        timepoint = NaN;
-
-        if numel(parts) >= 5
-            tpToken = parts{5};
-
-            if ~isempty(regexp(tpToken, '^t\d{4}$', 'once'))
-                hasTimepoint = true;
-                timepoint = str2double(tpToken(2:end));
-            else
-                continue;
-            end
-        end
-
-        % Enregistrement
         entries(end+1) = struct( ...
             'filename', files(k).name, ...
             'name', files(k).name, ...
             'fullpath', fullfile(folder, files(k).name), ...
-            'acquisition', acquisition, ...
-            'base', acquisition, ...
+            'acquisition', acquisitionKey, ...
+            'base', acquisitionKey, ...
             'scanType', scanType, ...
             'scanNumber', scanNumber, ...
+            'date', dateToken, ...
+            'time', timeToken, ...
             'timepoint', timepoint, ...
-            'hasTimepoint', hasTimepoint);
+            'hasTimepoint', hasTimepoint); %#ok<AGROW>
     end
 
     if isempty(entries)
-        error('Aucun fichier TIFF correspondant au format attendu dans : %s', ...
-              folder);
+        error(['Aucun TIFF correspondant au format attendu dans : %s\n', ...
+               'Format attendu : YYMMDD_HHMMSS_SCAN_XXXX[_tYYYY].tiff'], ...
+               folder);
     end
 end
-
 
 function labviewData = extractLabviewData(info)
 
@@ -1158,5 +1173,6 @@ function checkDimension(meta,names,expected,label)
     end
 
 end
+
 
 
