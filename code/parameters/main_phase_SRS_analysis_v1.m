@@ -3,7 +3,9 @@ clear all;
 close all;
    
 %% Charger les paramètres
-params = parameters_SRS_v1_coral_invivo_261217_Espoir_growing_edge_small_area3(); 
+
+params = parameters_SRS_v1_coral_invivo_261216_Espoir_growing_edge_small_area(); 
+
 
 %% Ajouter les chemins des fonctions
 %% 
@@ -13,11 +15,11 @@ end
  
 %% 1. Chargement des données
 
-SRS = load_SRS_TIFF_v2(params.main_dir, params.cfg);
+% SRS = load_SRS_TIFF_only(params.main_dir, params.cfg);
 
 % SRS.data = SRS.data(:,:,:,:,params.T_choose);
 
- 
+ SRS = load_SRS_TIFF_v2(params.main_dir, params.cfg);
 
 
 %% 2. Display Images 

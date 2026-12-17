@@ -11,17 +11,24 @@ function SRS = load_SRS_TIFF_v2(folder, cfg)
 % Les dimensions X, Y, L et Z sont lues exclusivement dans Labview_data.
 % T est déterminé selon l'organisation du timelapse :
 %   - XY, XYL, XYZ : N_timepoints_written dans Labview_data.
+
 %   - XYLZ, XYZL   : nombre de fichiers suffixés _tXXXX, regroupés par
 %                    type de scan et numéro de mesure (SCAN_XXXX).
-%   - Sans timelapse : T = 1.
-%
-% Le canal C est une dimension technique du TIFF :
-%   - seul C=1 est chargé ;
-%   - les images C=2 et suivantes sont ignorées ;
-%   - C n'est pas une dimension de SRS.data.
-%
-% CONFIGURATION :
+
+% % %   - XYLZ, XYZL   : nombre de fichiers suffixés _tXXXX.
+% % >>>>>>> 660d3fe3bed12de6930f0b2a45d66cfc393079bb
+% % %   - Sans timelapse : T = 1.
+% % %
+% % % Le canal C est une dimension technique du TIFF :
+% % %   - seul C=1 est chargé ;
+% % %   - les images C=2 et suivantes sont ignorées ;
+% % %   - C n'est pas une dimension de SRS.data.
+% % %
+% % % CONFIGURATION :
 %   cfg.acquisition     = '';       % Groupe, ex. XYZL_0000 ou préfixe complet
+
+% % %   cfg.acquisition     = '';       % Préfixe, ex. 261119_161813_XYL_0000
+
 %   cfg.pageOrder       = 'auto';   % 'auto', 'LZ' ou 'ZL'
 %   cfg.channelOrder    = 'auto';   % 'auto', 'interleaved', 'block',
 %                                   % 'timepoint-block'
@@ -112,15 +119,19 @@ function SRS = load_SRS_TIFF_v2(folder, cfg)
         error('Aucun fichier TIFF correspondant au format attendu dans le dossier.');
     end
 
+
     % Choix du groupe d'acquisition.
     % Pour les timelapses XYZL/XYLZ, la date et l'heure peuvent changer
     % à chaque timepoint : le regroupement repose donc sur SCAN_XXXX.
+
     if isempty(cfg.acquisition)
 
         acquisitionBases = unique({entries.base});
 
         if numel(acquisitionBases) > 1
+
             fprintf('\nPlusieurs groupes d''acquisition ont été trouvés :\n');
+
 
             for k = 1:numel(acquisitionBases)
                 fprintf('  %s\n', acquisitionBases{k});
@@ -129,12 +140,14 @@ function SRS = load_SRS_TIFF_v2(folder, cfg)
             error(['Plusieurs groupes sont présents dans le dossier. ', ...
                    'Renseigner cfg.acquisition avec le groupe souhaité ', ...
                    '(par exemple ''XYZL_0000'').']);
+
         end
 
         acquisitionBase = acquisitionBases{1};
 
     else
 
+% % <<<<<<< HEAD
         acquisitionRequest = char(cfg.acquisition);
 
         % Accepte un nom de fichier ou un préfixe complet, avec ou sans
@@ -158,11 +171,24 @@ function SRS = load_SRS_TIFF_v2(folder, cfg)
             availableBases = unique({entries.base});
             error('Groupe d''acquisition introuvable : %s. Groupes disponibles : %s', ...
                 acquisitionBase, strjoin(availableBases, ', '));
+% % % =======
+% % %         acquisitionBase = char(cfg.acquisition);
+% % % 
+% % %         % Accepte éventuellement un nom avec extension
+% % %         [~, acquisitionBase, ~] = fileparts(acquisitionBase);
+% % % 
+% % %         % Supprime un éventuel suffixe temporel
+% % %         acquisitionBase = regexprep(acquisitionBase, '_t\d{4}$', '');
+% % % 
+% % %         if ~any(strcmp({entries.base}, acquisitionBase))
+% % %             error('Acquisition introuvable : %s', acquisitionBase);
+% % % >>>>>>> 660d3fe3bed12de6930f0b2a45d66cfc393079bb
         end
 
     end
 
     acquisitionEntries = entries(strcmp({entries.base}, acquisitionBase));
+
 
     % Trier les fichiers par numéro de timepoint. La date/heure du fichier
     % n'est pas utilisée pour définir T, car elle peut varier indépendamment.
@@ -213,6 +239,7 @@ function SRS = load_SRS_TIFF_v2(folder, cfg)
     
     % % Le timelapse est actif si l'une des deux conditions est vérifiée
     % timelapse = timelapse_metadata || hasTimepointFiles || timelapse_metadata_2;
+
 
     % Le timelapse est actif si l'une des deux conditions est vérifiée
     timelapse = timelapse_metadata || hasTimepointFiles;
@@ -653,6 +680,16 @@ function SRS = load_SRS_TIFF_v2(folder, cfg)
 
     if ~isempty(cfg.wavenumber)
 
+% % % =======
+% % %     % Matrices spectrales au format [L x Z].
+% % %     wavelengthMatrix = NaN(nL,nZ);
+% % %     wavenumberMatrix = NaN(nL,nZ);
+% % % 
+% % %     if ~isempty(cfg.wavenumber)
+% % % 
+% % %         % Axe spectral imposé par l'utilisateur.
+% % % >>>>>>> 660d3fe3bed12de6930f0b2a45d66cfc393079bb
+
         wavenumber = cfg.wavenumber(:);
 
         if numel(wavenumber) ~= nL
@@ -663,6 +700,7 @@ function SRS = load_SRS_TIFF_v2(folder, cfg)
             error('cfg.wavenumber contient des valeurs non finies.');
         end
 
+% % % <<<<<<< HEAD
         wavelength = NaN(nL,1);
 
     elseif nL > 1
@@ -689,17 +727,126 @@ function SRS = load_SRS_TIFF_v2(folder, cfg)
 
     end
 
+% % % =======
+% % %         wavenumberMatrix = repmat(wavenumber,1,nZ);
+% % % 
+% % %     else
+% % % 
+% % %         % Priorité aux longueurs d'onde réellement mesurées.
+% % %         [wl_raw,hasMeasuredWavelength] = getFieldCI( ...
+% % %             labviewData, {'wl_nm'});
+% % % 
+% % %         if hasMeasuredWavelength
+% % % 
+% % %             wl_raw = double(wl_raw);
+% % % 
+% % %             % Dans les metadata : wl_nm est au format [Z x L].
+% % %             if ~isequal(size(wl_raw),[nZ nL])
+% % %                 error(['Dimensions incorrectes pour wl_nm.\n', ...
+% % %                        'Dimensions attendues : [%d x %d] (Z x L).\n', ...
+% % %                        'Dimensions obtenues : %s'], ...
+% % %                        nZ,nL,mat2str(size(wl_raw)));
+% % %             end
+% % % 
+% % %             if any(~isfinite(wl_raw(:))) || any(wl_raw(:) <= 0)
+% % %                 error('wl_nm contient des valeurs invalides.');
+% % %             end
+% % % 
+% % %             % Transposition pour obtenir [L x Z].
+% % %             wavelengthMatrix = wl_raw.';
+% % % 
+% % %             % Vérification des variations de longueur d'onde entre plans Z.
+% % %             wavelengthSpread = max(wavelengthMatrix,[],2) - ...
+% % %                                min(wavelengthMatrix,[],2);
+% % % 
+% % %             idxWarning = find(wavelengthSpread >= 0.1);
+% % % 
+% % %             if ~isempty(idxWarning)
+% % % 
+% % %                 warning('SRS:WavelengthVariation', ...
+% % %                     ['Des écarts de longueur d''onde >= 0.1 nm ont été ', ...
+% % %                      'détectés entre les plans Z :']);
+% % % 
+% % %                 for k = 1:numel(idxWarning)
+% % % 
+% % %                     iL = idxWarning(k);
+% % % 
+% % %                     warning(['L=%d : écart maximal = %.3f nm ', ...
+% % %                              '(%.3f à %.3f nm).'], ...
+% % %                         iL, ...
+% % %                         wavelengthSpread(iL), ...
+% % %                         min(wavelengthMatrix(iL,:)), ...
+% % %                         max(wavelengthMatrix(iL,:)));
+% % % 
+% % %                 end
+% % % 
+% % %             end
+% % % 
+% % %             % Conversion de chaque mesure en nombre d'onde.
+% % %             % wl_nm et wavenumberMatrix sont au format [L x Z].
+% % %             wavenumberMatrix = 1e7 ./ wavelengthMatrix - ...
+% % %                                1e7 ./ cfg.wl_ir_nm;
+% % % 
+% % %         elseif nL > 1
+% % % 
+% % %             % Compatibilité avec les anciennes metadata.
+% % %             warning(['Champ wl_nm absent : utilisation de ', ...
+% % %                      'Lambda_min_nm et Lambda_max_nm.']);
+% % % 
+% % %             min_wl = getRequiredScalar(labviewData, ...
+% % %                 {'min_wl','Lambda_min_nm'});
+% % % 
+% % %             max_wl = getRequiredScalar(labviewData, ...
+% % %                 {'max_wl','Lambda_max_nm'});
+% % % 
+% % %             if min_wl <= 0 || max_wl <= 0 || max_wl < min_wl
+% % %                 error('Longueurs d''onde invalides dans Labview_data.');
+% % %             end
+% % % 
+% % %             wavelength = linspace(min_wl,max_wl,nL).';
+% % % 
+% % %             wavelengthMatrix = repmat(wavelength,1,nZ);
+% % % 
+% % %             wavenumberMatrix = 1e7 ./ wavelengthMatrix - ...
+% % %                                1e7 ./ cfg.wl_ir_nm;
+% % % 
+% % %         else
+% % % 
+% % %             wavelengthMatrix(:) = NaN;
+% % %             wavenumberMatrix(:) = NaN;
+% % % 
+% % %         end
+% % % 
+% % %     end
+% % % 
+% % %     % Axe spectral vectoriel compatible avec les fonctions existantes.
+% % %     % Moyenne des mesures sur les différents plans Z.
+% % %     wavelength = mean(wavelengthMatrix,2,'omitnan');
+% % %     wavenumber = mean(wavenumberMatrix,2,'omitnan');
+% % % 
+% % % 
+% % % >>>>>>> 660d3fe3bed12de6930f0b2a45d66cfc393079bb
     %% 16. Tri spectral
 
     if nL > 1
 
         [wavenumber,sortIdx] = sort(wavenumber,'ascend');
 
+% % % <<<<<<< HEAD
         data = data(:,:,sortIdx,:,:);
 
         if all(isfinite(wavelength))
             wavelength = wavelength(sortIdx);
         end
+% % % =======
+% % %         % Tri des données suivant L.
+% % %         data = data(:,:,sortIdx,:,:);
+% % % 
+% % %         % Tri des informations spectrales suivant L.
+% % %         wavelength = wavelength(sortIdx);
+% % %         wavelengthMatrix = wavelengthMatrix(sortIdx,:);
+% % %         wavenumberMatrix = wavenumberMatrix(sortIdx,:);
+% % % >>>>>>> 660d3fe3bed12de6930f0b2a45d66cfc393079bb
 
     end
 
@@ -755,9 +902,20 @@ function SRS = load_SRS_TIFF_v2(folder, cfg)
     SRS.selectedChannel = 1;
     SRS.discardedChannels = 2:nC;
 
+% % % <<<<<<< HEAD
     SRS.wavenumber = wavenumber;
     SRS.wavelength = wavelength;
 
+% % % =======
+% % %     % Axes spectraux moyens (compatibilité avec les fonctions existantes).
+% % %     SRS.wavenumber = wavenumber;
+% % %     SRS.wavelength = wavelength;
+% % % 
+% % %     % Axes spectraux mesurés pour chaque plan Z : [L x Z].
+% % %     SRS.wavenumber_matrix = wavenumberMatrix;
+% % %     SRS.wavelength_matrix = wavelengthMatrix;
+% % % 
+% % % >>>>>>> 660d3fe3bed12de6930f0b2a45d66cfc393079bb
     SRS.data = data;
 
     SRS.nPages = nPagesPerFile;
@@ -792,6 +950,7 @@ end
 
 
 function entries = findAcquisitionFiles(folder)
+% % % <<<<<<< HEAD
 
 files = [dir(fullfile(folder, '*.tif')); ...
     dir(fullfile(folder, '*.tiff'))];
@@ -942,6 +1101,96 @@ end
 %                folder);
 %     end
 % end
+% % =======
+% % % FINDACQUISITIONFILES
+% % % Identifie les fichiers d'acquisition SRS dans un dossier.
+% % %
+% % % Formats acceptés :
+% % %   YYMMDD_HHMMSS_SCAN_XXXX.tiff
+% % %   YYMMDD_HHMMSS_SCAN_XXXX_tYYYY.tiff
+% % %
+% % % Exemple :
+% % %   261119_161813_XYL_0000.tiff
+% % %   261118_104731_XYZL_0000_t0000.tiff
+% % 
+% %     files = [dir(fullfile(folder, '*.tif')); ...
+% %              dir(fullfile(folder, '*.tiff'))];
+% % 
+% %     entries = struct( ...
+% %         'filename', {}, ...
+% %         'name', {}, ...
+% %         'fullpath', {}, ...
+% %         'acquisition', {}, ...
+% %         'base', {}, ...
+% %         'scanType', {}, ...
+% %         'scanNumber', {}, ...
+% %         'timepoint', {}, ...
+% %         'hasTimepoint', {});
+% % 
+% %     for k = 1:numel(files)
+% % 
+% %         [~, stem, ~] = fileparts(files(k).name);
+% % 
+% %         % Découpage du nom sans extension
+% %         parts = strsplit(stem, '_');
+% % 
+% %         % Format minimal :
+% %         % date / heure / scan_type / numéro_acquisition
+% %         if numel(parts) < 4
+% %             continue;
+% %         end
+% % 
+% %         % Vérification du format date et heure
+% %         if isempty(regexp(parts{1}, '^\d{6}$', 'once')) || ...
+% %            isempty(regexp(parts{2}, '^\d{6}$', 'once'))
+% %             continue;
+% %         end
+% % 
+% %         scanType = upper(parts{3});
+% %         scanNumber = parts{4};
+% % 
+% %         if isempty(regexp(scanNumber, '^\d{4}$', 'once'))
+% %             continue;
+% %         end
+% % 
+% %         % Préfixe commun à tous les fichiers d'une acquisition
+% %         acquisition = strjoin(parts(1:4), '_');
+% % 
+% %         % Détection éventuelle du numéro de timepoint
+% %         hasTimepoint = false;
+% %         timepoint = NaN;
+% % 
+% %         if numel(parts) >= 5
+% %             tpToken = parts{5};
+% % 
+% %             if ~isempty(regexp(tpToken, '^t\d{4}$', 'once'))
+% %                 hasTimepoint = true;
+% %                 timepoint = str2double(tpToken(2:end));
+% %             else
+% %                 continue;
+% %             end
+% %         end
+% % 
+% %         % Enregistrement
+% %         entries(end+1) = struct( ...
+% %             'filename', files(k).name, ...
+% %             'name', files(k).name, ...
+% %             'fullpath', fullfile(folder, files(k).name), ...
+% %             'acquisition', acquisition, ...
+% %             'base', acquisition, ...
+% %             'scanType', scanType, ...
+% %             'scanNumber', scanNumber, ...
+% %             'timepoint', timepoint, ...
+% %             'hasTimepoint', hasTimepoint);
+% %     end
+% % 
+% %     if isempty(entries)
+% %         error('Aucun fichier TIFF correspondant au format attendu dans : %s', ...
+% %               folder);
+% %     end
+% % end
+% % 
+% % >>>>>>> 660d3fe3bed12de6930f0b2a45d66cfc393079bb
 
 function labviewData = extractLabviewData(info)
 
