@@ -4,7 +4,7 @@ close all;
    
 %% Charger les paramètres
 
-params = parameters_SRS_v1_coral_invivo_261216_Espoir_growing_edge_small_area(); 
+params = parameters_SRS_v1_coral_invivo_261218_Espoir_tissu_600mV_back_on_FOV_dog_bones(); 
 
 
 %% Ajouter les chemins des fonctions
